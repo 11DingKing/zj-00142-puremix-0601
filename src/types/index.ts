@@ -101,3 +101,49 @@ export interface FormulaDiff {
     newAmount: number;
   }[];
 }
+
+export interface ApprovalRole {
+  id: number;
+  code: string;
+  name: string;
+  order_index: number;
+  description?: string;
+}
+
+export type ApprovalStatus =
+  | "待会签"
+  | "会签中"
+  | "已通过"
+  | "已驳回"
+  | "已定稿";
+export type ApprovalAction = "通过" | "驳回";
+
+export interface FormulaApproval {
+  id: number;
+  formula_id: number;
+  baseline_version?: number;
+  status: ApprovalStatus;
+  current_role_id?: number;
+  submitted_by?: string;
+  submitted_at: string;
+  completed_at?: string;
+  current_role?: ApprovalRole;
+}
+
+export interface ApprovalRecord {
+  id: number;
+  approval_id: number;
+  role_id: number;
+  signer_name: string;
+  action: ApprovalAction;
+  comments?: string;
+  signed_at: string;
+  role?: ApprovalRole;
+}
+
+export interface FormulaApprovalWithDetails extends FormulaApproval {
+  records: ApprovalRecord[];
+  formula?: Formula;
+  next_role?: ApprovalRole;
+  can_sign?: boolean;
+}

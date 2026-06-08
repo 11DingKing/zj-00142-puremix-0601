@@ -1,4 +1,4 @@
-import { initDb, runQuery, getQuery } from "./connection";
+import { initDb, runQuery, getQuery, allQuery } from "./connection";
 
 const seedIngredients = [
   {
@@ -359,6 +359,8 @@ const seed = async () => {
     }
   }
 
+  await seedApprovals();
+
   console.log("Database seeding completed!");
   process.exit(0);
 };
@@ -644,6 +646,178 @@ const setProductStages = async (
       await runQuery(sql, updates);
     }
   }
+};
+
+const seedApprovals = async () => {
+  const roles = await allQuery<any>(
+    "SELECT * FROM approval_roles ORDER BY order_index",
+  );
+  const roleMap: Record<string, number> = {};
+  roles.forEach((r) => (roleMap[r.code] = r.id));
+
+  const products = await allQuery<any>("SELECT * FROM products");
+
+  for (const product of products) {
+    const formulas = await allQuery<any>(
+      "SELECT * FROM formulas WHERE product_id = ? ORDER BY version DESC",
+      [product.id],
+    );
+
+    if (formulas.length === 0) continue;
+
+    const latestFormula = formulas[0];
+
+    const existingApproval = await getQuery(
+      "SELECT * FROM formula_approvals WHERE formula_id = ?",
+      [latestFormula.id],
+    );
+    if (existingApproval) continue;
+
+    if (product.name === "儿童水润口红-草莓粉") {
+      await createCompletedApproval(latestFormula.id, 2, roleMap, "研发员A", [
+        {
+          role: "FORMULATOR",
+          signer: "配方师李工",
+          action: "通过",
+          comments: "配方比例合理，稳定性良好",
+        },
+        {
+          role: "SAFETY_ASSESSOR",
+          signer: "安评员王工",
+          action: "通过",
+          comments: "所有成分均符合儿童化妆品安全标准",
+        },
+        {
+          role: "RND_MANAGER",
+          signer: "研发张主管",
+          action: "通过",
+          comments: "同意定稿，可以进入下一阶段",
+        },
+      ]);
+    } else if (product.name === "儿童腮红套装") {
+      await createPartialApproval(
+        latestFormula.id,
+        1,
+        roleMap,
+        "研发员C",
+        [
+          {
+            role: "FORMULATOR",
+            signer: "配方师李工",
+            action: "通过",
+            comments: "粉体配比合理",
+          },
+          {
+            role: "SAFETY_ASSESSOR",
+            signer: "安评员王工",
+            action: "驳回",
+            comments: "金盏花提取物添加量偏高，建议降低至1.5%以下",
+          },
+        ],
+        null,
+      );
+    } else if (product.name === "儿童保湿唇釉") {
+      await createCompletedApproval(latestFormula.id, 3, roleMap, "研发员D", [
+        {
+          role: "FORMULATOR",
+          signer: "配方师刘工",
+          action: "通过",
+          comments: "极简配方，质地和肤感都很好",
+        },
+        {
+          role: "SAFETY_ASSESSOR",
+          signer: "安评员赵工",
+          action: "通过",
+          comments: "成分精简，全部为低致敏成分",
+        },
+        {
+          role: "RND_MANAGER",
+          signer: "研发张主管",
+          action: "通过",
+          comments: "配方优秀，同意定稿",
+        },
+      ]);
+    } else if (product.name === "儿童眼影盘-公主梦") {
+      await createPartialApproval(
+        latestFormula.id,
+        null,
+        roleMap,
+        "研发员E",
+        [],
+        roleMap["FORMULATOR"],
+      );
+    }
+  }
+
+  console.log("Seeded approval records for formulas");
+};
+
+const createCompletedApproval = async (
+  formulaId: number,
+  baselineVersion: number,
+  roleMap: Record<string, number>,
+  submittedBy: string,
+  records: { role: string; signer: string; action: string; comments: string }[],
+) => {
+  const approvalResult: any = await runQuery(
+    `INSERT INTO formula_approvals (formula_id, baseline_version, status, current_role_id, submitted_by, submitted_at, completed_at)
+     VALUES (?, ?, '已定稿', NULL, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+    [formulaId, baselineVersion, submittedBy],
+  );
+  const approvalId = approvalResult.lastID;
+
+  for (const record of records) {
+    await runQuery(
+      `INSERT INTO approval_records (approval_id, role_id, signer_name, action, comments, signed_at)
+       VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
+      [
+        approvalId,
+        roleMap[record.role],
+        record.signer,
+        record.action,
+        record.comments,
+      ],
+    );
+  }
+
+  console.log(`  Created completed approval for formula #${formulaId}`);
+};
+
+const createPartialApproval = async (
+  formulaId: number,
+  baselineVersion: number | null,
+  roleMap: Record<string, number>,
+  submittedBy: string,
+  records: { role: string; signer: string; action: string; comments: string }[],
+  currentRoleId: number | null,
+) => {
+  const status =
+    records.length > 0 && records[records.length - 1].action === "驳回"
+      ? "已驳回"
+      : "会签中";
+
+  const approvalResult: any = await runQuery(
+    `INSERT INTO formula_approvals (formula_id, baseline_version, status, current_role_id, submitted_by, submitted_at, completed_at)
+     VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP, ${status === "已驳回" ? "CURRENT_TIMESTAMP" : "NULL"})`,
+    [formulaId, baselineVersion, status, currentRoleId, submittedBy],
+  );
+  const approvalId = approvalResult.lastID;
+
+  for (const record of records) {
+    await runQuery(
+      `INSERT INTO approval_records (approval_id, role_id, signer_name, action, comments, signed_at)
+       VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
+      [
+        approvalId,
+        roleMap[record.role],
+        record.signer,
+        record.action,
+        record.comments,
+      ],
+    );
+  }
+
+  console.log(`  Created ${status} approval for formula #${formulaId}`);
 };
 
 seed().catch((err) => {

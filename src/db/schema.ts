@@ -73,18 +73,86 @@ CREATE TABLE IF NOT EXISTS product_stages (
   UNIQUE(product_id, stage_type_id)
 );
 
+CREATE TABLE IF NOT EXISTS approval_roles (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  code TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL UNIQUE,
+  order_index INTEGER NOT NULL UNIQUE,
+  description TEXT
+);
+
+CREATE TABLE IF NOT EXISTS formula_approvals (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  formula_id INTEGER NOT NULL UNIQUE,
+  baseline_version INTEGER,
+  status TEXT NOT NULL DEFAULT '待会签' CHECK(status IN ('待会签', '会签中', '已通过', '已驳回', '已定稿')),
+  current_role_id INTEGER,
+  submitted_by TEXT,
+  submitted_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  completed_at DATETIME,
+  FOREIGN KEY (formula_id) REFERENCES formulas(id) ON DELETE CASCADE,
+  FOREIGN KEY (current_role_id) REFERENCES approval_roles(id)
+);
+
+CREATE TABLE IF NOT EXISTS approval_records (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  approval_id INTEGER NOT NULL,
+  role_id INTEGER NOT NULL,
+  signer_name TEXT NOT NULL,
+  action TEXT NOT NULL CHECK(action IN ('通过', '驳回')),
+  comments TEXT,
+  signed_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (approval_id) REFERENCES formula_approvals(id) ON DELETE CASCADE,
+  FOREIGN KEY (role_id) REFERENCES approval_roles(id)
+);
+
 CREATE INDEX IF NOT EXISTS idx_formula_ingredients_formula ON formula_ingredients(formula_id);
 CREATE INDEX IF NOT EXISTS idx_formulas_product ON formulas(product_id);
 CREATE INDEX IF NOT EXISTS idx_product_stages_product ON product_stages(product_id);
+CREATE INDEX IF NOT EXISTS idx_formula_approvals_formula ON formula_approvals(formula_id);
+CREATE INDEX IF NOT EXISTS idx_approval_records_approval ON approval_records(approval_id);
 `;
 
 export const stageTypes = [
-  { name: '小样试制', order_index: 1, description: '实验室小批量试生产，验证配方可行性' },
-  { name: '稳定性观察', order_index: 2, description: '高温、低温、光照稳定性测试' },
-  { name: '肤感评估', order_index: 3, description: '专业评估团队进行皮肤安全性和使用感受测试' }
+  {
+    name: "小样试制",
+    order_index: 1,
+    description: "实验室小批量试生产，验证配方可行性",
+  },
+  {
+    name: "稳定性观察",
+    order_index: 2,
+    description: "高温、低温、光照稳定性测试",
+  },
+  {
+    name: "肤感评估",
+    order_index: 3,
+    description: "专业评估团队进行皮肤安全性和使用感受测试",
+  },
 ];
 
 export const defaultThresholds = {
   maxIngredientCount: 8,
-  maxAllergenRatio: 0.15
+  maxAllergenRatio: 0.15,
 };
+
+export const approvalRoles = [
+  {
+    code: "FORMULATOR",
+    name: "配方师",
+    order_index: 1,
+    description: "审核配方的科学性和可行性",
+  },
+  {
+    code: "SAFETY_ASSESSOR",
+    name: "安全评估员",
+    order_index: 2,
+    description: "评估配方的安全性和合规性",
+  },
+  {
+    code: "RND_MANAGER",
+    name: "研发主管",
+    order_index: 3,
+    description: "最终确认配方是否定稿",
+  },
+];
