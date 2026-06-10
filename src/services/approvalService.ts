@@ -6,9 +6,8 @@ import {
   FormulaApprovalWithDetails,
   ApprovalAction,
   ApprovalStatus,
-  FormulaIngredient,
 } from "../types";
-import { validateFormula } from "./formulaValidator";
+import { validateFormulaById } from "./formulaCalculationService";
 
 export const getApprovalRoles = async (): Promise<ApprovalRole[]> => {
   return allQuery<ApprovalRole>(
@@ -256,33 +255,7 @@ export const getLatestFormulaValidation = async (
     return { formula: null, validation: null };
   }
 
-  const ingredients = await allQuery<any>(
-    `SELECT fi.*, i.name, i.function, i.is_high_allergen
-     FROM formula_ingredients fi
-     JOIN ingredients i ON fi.ingredient_id = i.id
-     WHERE fi.formula_id = ?`,
-    [latestFormula.id],
-  );
-
-  const mappedIngredients: FormulaIngredient[] = ingredients.map(
-    (ing: any) => ({
-      id: ing.id,
-      formula_id: ing.formula_id,
-      ingredient_id: ing.ingredient_id,
-      amount: ing.amount,
-      unit: ing.unit,
-      ingredient: {
-        id: ing.ingredient_id,
-        name: ing.name,
-        function: ing.function,
-        is_high_allergen: ing.is_high_allergen,
-        created_at: "",
-        updated_at: "",
-      },
-    }),
-  );
-
-  const validation = validateFormula(mappedIngredients);
+  const validation = await validateFormulaById(latestFormula.id);
   return { formula: latestFormula, validation };
 };
 

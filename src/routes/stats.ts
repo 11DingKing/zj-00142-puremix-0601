@@ -1,6 +1,12 @@
 import { Router, Request, Response } from "express";
 import { allQuery, getQuery } from "../db/connection";
-import { validateFormula } from "../services/formulaValidator";
+import {
+  getProductFormulasWithCounts,
+  calculateFormulaIterationInfo,
+  calculateVersionChanges,
+  calculateSlimmingInfo,
+  validateFormulaById,
+} from "../services/formulaCalculationService";
 import { getProductApprovalStatus } from "../services/approvalService";
 
 export const statsRoutes = Router();
@@ -143,19 +149,7 @@ statsRoutes.get("/products-progress", async (req: Request, res: Response) => {
 
     const productStats = await Promise.all(
       products.map(async (product) => {
-        const formulas = await allQuery<any>(
-          `SELECT f.*,
-                  (SELECT COUNT(*) FROM formula_ingredients fi WHERE fi.formula_id = f.id) as ingredient_count,
-                  (SELECT COUNT(*) FROM formula_ingredients fi
-                   JOIN ingredients i ON fi.ingredient_id = i.id
-                   WHERE fi.formula_id = f.id AND i.is_high_allergen = 1) as allergen_count,
-                  fa.status as approval_status
-           FROM formulas f
-           LEFT JOIN formula_approvals fa ON f.id = fa.formula_id
-           WHERE f.product_id = ?
-           ORDER BY f.version ASC`,
-          [product.id],
-        );
+        const formulas = await getProductFormulasWithCounts(product.id);
 
         const stages = await allQuery<any>(
           `SELECT ps.*, st.name, st.order_index
@@ -175,67 +169,18 @@ statsRoutes.get("/products-progress", async (req: Request, res: Response) => {
           (s) => s.status === "达标",
         ).length;
 
-        const firstFormula = formulas[0];
-        const latestFormula = formulas[formulas.length - 1];
+        const formulaIterations =
+          await calculateFormulaIterationInfo(
+            formulas,
+            validateFormulaById,
+          );
 
-        const approvedFormulas = formulas.filter((f) => {
-          const approvalStatus = (f as any).approval_status;
-          return approvalStatus === "已通过" || approvalStatus === "已定稿";
-        });
+        const approvalStatus =
+          formulas.length > 0
+            ? await getProductApprovalStatus(product.id)
+            : null;
 
-        const baselineFormula =
-          approvedFormulas.length > 0
-            ? approvedFormulas[approvedFormulas.length - 1]
-            : firstFormula;
-
-        const ingredientReduction =
-          baselineFormula && latestFormula
-            ? Math.max(
-                0,
-                baselineFormula.ingredient_count -
-                  latestFormula.ingredient_count,
-              )
-            : 0;
-
-        const allergenReduction =
-          baselineFormula && latestFormula
-            ? Math.max(
-                0,
-                baselineFormula.allergen_count - latestFormula.allergen_count,
-              )
-            : 0;
-
-        const latestValidation = latestFormula
-          ? validateFormula(
-              await allQuery<any>(
-                `SELECT fi.*, i.name, i.function, i.is_high_allergen
-               FROM formula_ingredients fi
-               JOIN ingredients i ON fi.ingredient_id = i.id
-               WHERE fi.formula_id = ?`,
-                [latestFormula.id],
-              ).then((ings) =>
-                ings.map((ing: any) => ({
-                  id: ing.id,
-                  formula_id: ing.formula_id,
-                  ingredient_id: ing.ingredient_id,
-                  amount: ing.amount,
-                  unit: ing.unit,
-                  ingredient: {
-                    id: ing.ingredient_id,
-                    name: ing.name,
-                    function: ing.function,
-                    is_high_allergen: ing.is_high_allergen,
-                    created_at: "",
-                    updated_at: "",
-                  },
-                })),
-              ),
-            )
-          : null;
-
-        const approvalStatus = latestFormula
-          ? await getProductApprovalStatus(product.id)
-          : null;
+        const versions = calculateVersionChanges(formulas);
 
         return {
           product: {
@@ -270,36 +215,8 @@ statsRoutes.get("/products-progress", async (req: Request, res: Response) => {
                 ? Math.round((completedStages / stages.length) * 100)
                 : 0,
           },
-          formula_iterations: {
-            total_versions: formulas.length,
-            first_version_date: firstFormula?.created_at,
-            latest_version_date: latestFormula?.created_at,
-            baseline_version: baselineFormula?.version,
-            baseline_ingredient_count: baselineFormula?.ingredient_count,
-            ingredient_reduction: ingredientReduction,
-            allergen_reduction: allergenReduction,
-            latest_validation: latestValidation
-              ? {
-                  ingredient_count: latestValidation.ingredientCount,
-                  allergen_count: latestValidation.allergenCount,
-                  allergen_ratio: latestValidation.allergenRatio,
-                  is_passing: latestValidation.isPassing,
-                  warnings: latestValidation.warnings,
-                }
-              : null,
-          },
-          versions: formulas.map((f, i) => ({
-            version: f.version,
-            created_at: f.created_at,
-            ingredient_count: f.ingredient_count,
-            allergen_count: f.allergen_count,
-            notes: f.notes,
-            approval_status: (f as any).approval_status || null,
-            is_baseline:
-              approvedFormulas.length > 0
-                ? f.id === baselineFormula?.id
-                : i === 0,
-          })),
+          formula_iterations: formulaIterations,
+          versions,
         };
       }),
     );
@@ -405,99 +322,8 @@ statsRoutes.get("/formula-slimming", async (req: Request, res: Response) => {
 
     const slimmingStats = await Promise.all(
       products.map(async (product) => {
-        const formulas = await allQuery<any>(
-          `SELECT f.*,
-                  (SELECT COUNT(*) FROM formula_ingredients fi WHERE fi.formula_id = f.id) as ingredient_count,
-                  (SELECT COUNT(*) FROM formula_ingredients fi
-                   JOIN ingredients i ON fi.ingredient_id = i.id
-                   WHERE fi.formula_id = f.id AND i.is_high_allergen = 1) as allergen_count,
-                  fa.status as approval_status
-           FROM formulas f
-           LEFT JOIN formula_approvals fa ON f.id = fa.formula_id
-           WHERE f.product_id = ?
-           ORDER BY f.version ASC`,
-          [product.id],
-        );
-
-        if (formulas.length < 2) {
-          return {
-            product: {
-              id: product.id,
-              name: product.name,
-              category: product.category,
-            },
-            has_multiple_versions: false,
-            slimming: null,
-          };
-        }
-
-        const first = formulas[0];
-        const latest = formulas[formulas.length - 1];
-
-        const approvedFormulas = formulas.filter((f) => {
-          const approvalStatus = (f as any).approval_status;
-          return approvalStatus === "已通过" || approvalStatus === "已定稿";
-        });
-
-        const baseline =
-          approvedFormulas.length > 0
-            ? approvedFormulas[approvedFormulas.length - 1]
-            : first;
-
-        const ingredientsSlimmed = Math.max(
-          0,
-          baseline.ingredient_count - latest.ingredient_count,
-        );
-        const allergensSlimmed = Math.max(
-          0,
-          baseline.allergen_count - latest.allergen_count,
-        );
-        const slimPercentage =
-          baseline.ingredient_count > 0
-            ? Math.round((ingredientsSlimmed / baseline.ingredient_count) * 100)
-            : 0;
-
-        const versionHistory = formulas.map((f, i) => {
-          const prev = i > 0 ? formulas[i - 1] : null;
-          return {
-            version: f.version,
-            created_at: f.created_at,
-            ingredient_count: f.ingredient_count,
-            allergen_count: f.allergen_count,
-            approval_status: (f as any).approval_status || null,
-            is_baseline:
-              approvedFormulas.length > 0 ? f.id === baseline.id : i === 0,
-            change_from_previous: prev
-              ? {
-                  ingredients_changed:
-                    f.ingredient_count - prev.ingredient_count,
-                  allergens_changed: f.allergen_count - prev.allergen_count,
-                }
-              : null,
-          };
-        });
-
-        return {
-          product: {
-            id: product.id,
-            name: product.name,
-            category: product.category,
-          },
-          has_multiple_versions: true,
-          slimming: {
-            baseline_version: baseline.version,
-            baseline_ingredient_count: baseline.ingredient_count,
-            baseline_allergen_count: baseline.allergen_count,
-            original_ingredient_count: first.ingredient_count,
-            latest_ingredient_count: latest.ingredient_count,
-            ingredients_slimmed: ingredientsSlimmed,
-            slim_percentage: slimPercentage,
-            original_allergen_count: first.allergen_count,
-            latest_allergen_count: latest.allergen_count,
-            allergens_slimmed: allergensSlimmed,
-            version_history: versionHistory,
-          },
-        };
+        const formulas = await getProductFormulasWithCounts(product.id);
+        return calculateSlimmingInfo(product, formulas);
       }),
     );
 

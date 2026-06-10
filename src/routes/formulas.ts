@@ -1,7 +1,13 @@
 import { Router, Request, Response } from "express";
-import { Formula, FormulaIngredient, FormulaWithIngredients } from "../types";
-import { runQuery, getQuery, allQuery, serialize } from "../db/connection";
-import { validateFormula, diffFormulas } from "../services/formulaValidator";
+import { FormulaWithIngredients } from "../types";
+import { runQuery, getQuery, serialize } from "../db/connection";
+import {
+  validateFormula,
+  diffFormulas,
+  getFormulaWithIngredients,
+  calculateValidationImprovements,
+  getLastApprovedBaselineVersion,
+} from "../services/formulaCalculationService";
 import {
   createApproval,
   getApprovalWithDetails,
@@ -9,62 +15,17 @@ import {
 
 export const formulaRoutes = Router();
 
-const getFormulaWithIngredients = async (
-  formulaId: number,
-): Promise<FormulaWithIngredients | undefined> => {
-  const formula = await getQuery<Formula>(
-    "SELECT * FROM formulas WHERE id = ?",
-    [formulaId],
-  );
-  if (!formula) return undefined;
-
-  const ingredients = await allQuery<
-    FormulaIngredient & {
-      ingredient_name: string;
-      ingredient_function: string;
-      ingredient_is_high_allergen: number;
-    }
-  >(
-    `SELECT fi.*, i.name as ingredient_name, i.function as ingredient_function, i.is_high_allergen as ingredient_is_high_allergen
-     FROM formula_ingredients fi
-     JOIN ingredients i ON fi.ingredient_id = i.id
-     WHERE fi.formula_id = ?`,
-    [formulaId],
-  );
-
-  const mappedIngredients: FormulaIngredient[] = ingredients.map((fi) => ({
-    id: fi.id,
-    formula_id: fi.formula_id,
-    ingredient_id: fi.ingredient_id,
-    amount: fi.amount,
-    unit: fi.unit,
-    ingredient: {
-      id: fi.ingredient_id,
-      name: fi.ingredient_name,
-      function: fi.ingredient_function as any,
-      is_high_allergen: fi.ingredient_is_high_allergen,
-      created_at: "",
-      updated_at: "",
-    },
-  }));
-
-  return {
-    ...formula,
-    ingredients: mappedIngredients,
-  };
-};
-
 formulaRoutes.get(
   "/product/:productId",
   async (req: Request, res: Response) => {
     try {
-      const formulas = await allQuery<Formula>(
-        "SELECT * FROM formulas WHERE product_id = ? ORDER BY version DESC",
+      const formulas = await getQuery<any[]>(
+        "SELECT id FROM formulas WHERE product_id = ? ORDER BY version DESC",
         [req.params.productId],
       );
 
       const formulasWithIngredients = await Promise.all(
-        formulas.map((f) => getFormulaWithIngredients(f.id)),
+        (formulas || []).map((f) => getFormulaWithIngredients(f.id)),
       );
 
       res.json(formulasWithIngredients.filter(Boolean));
@@ -119,6 +80,10 @@ formulaRoutes.get(
       const diff = diffFormulas(formula2.ingredients, formula1.ingredients);
       const validation1 = validateFormula(formula1.ingredients);
       const validation2 = validateFormula(formula2.ingredients);
+      const improvements = calculateValidationImprovements(
+        validation2,
+        validation1,
+      );
 
       res.json({
         formula: formula1,
@@ -126,15 +91,7 @@ formulaRoutes.get(
         diff,
         validation: validation1,
         previousValidation: validation2,
-        improvements: {
-          ingredientCountReduced:
-            validation2.ingredientCount - validation1.ingredientCount,
-          allergenCountReduced:
-            validation2.allergenCount - validation1.allergenCount,
-          allergenRatioReduced: (
-            validation2.allergenRatio - validation1.allergenRatio
-          ).toFixed(4),
-        },
+        improvements,
       });
     } catch (err) {
       res.status(500).json({ error: (err as Error).message });
@@ -192,22 +149,15 @@ formulaRoutes.post(
                 const formula = await getFormulaWithIngredients(formulaId);
                 const validation = validateFormula(formula!.ingredients);
 
-                const lastApprovedFormula = await getQuery<any>(
-                  `SELECT f.version
-                   FROM formulas f
-                   JOIN formula_approvals fa ON f.id = fa.formula_id
-                   WHERE f.product_id = ? AND fa.status IN ('已通过', '已定稿')
-                   ORDER BY f.version DESC
-                   LIMIT 1`,
-                  [productId],
-                );
                 const baselineVersion =
-                  lastApprovedFormula?.version ||
-                  (newVersion > 1 ? newVersion - 1 : null);
+                  await getLastApprovedBaselineVersion(
+                    parseInt(productId),
+                    newVersion,
+                  );
                 await createApproval(
                   formulaId,
                   created_by || "研发员",
-                  baselineVersion,
+                  baselineVersion ?? undefined,
                 );
                 const approvalDetails = await getApprovalWithDetails(formulaId);
 
@@ -275,21 +225,15 @@ formulaRoutes.post("/:id/new-version", async (req: Request, res: Response) => {
                 formula!.ingredients,
               );
 
-              const lastApprovedFormula = await getQuery<any>(
-                `SELECT f.version
-                 FROM formulas f
-                 JOIN formula_approvals fa ON f.id = fa.formula_id
-                 WHERE f.product_id = ? AND fa.status IN ('已通过', '已定稿')
-                 ORDER BY f.version DESC
-                 LIMIT 1`,
-                [oldFormula.product_id],
-              );
               const baselineVersion =
-                lastApprovedFormula?.version || oldFormula.version;
+                await getLastApprovedBaselineVersion(
+                  oldFormula.product_id,
+                  newVersion,
+                );
               await createApproval(
                 formulaId,
                 created_by || "研发员",
-                baselineVersion,
+                baselineVersion ?? undefined,
               );
               const approvalDetails = await getApprovalWithDetails(formulaId);
 
@@ -312,8 +256,8 @@ formulaRoutes.post("/:id/new-version", async (req: Request, res: Response) => {
 
 formulaRoutes.delete("/:id", async (req: Request, res: Response) => {
   try {
-    const existing = await getQuery<Formula>(
-      "SELECT * FROM formulas WHERE id = ?",
+    const existing = await getQuery<{ id: number }>(
+      "SELECT id FROM formulas WHERE id = ?",
       [req.params.id],
     );
     if (!existing) {
