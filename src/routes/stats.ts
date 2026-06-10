@@ -148,8 +148,10 @@ statsRoutes.get("/products-progress", async (req: Request, res: Response) => {
                   (SELECT COUNT(*) FROM formula_ingredients fi WHERE fi.formula_id = f.id) as ingredient_count,
                   (SELECT COUNT(*) FROM formula_ingredients fi
                    JOIN ingredients i ON fi.ingredient_id = i.id
-                   WHERE fi.formula_id = f.id AND i.is_high_allergen = 1) as allergen_count
+                   WHERE fi.formula_id = f.id AND i.is_high_allergen = 1) as allergen_count,
+                  fa.status as approval_status
            FROM formulas f
+           LEFT JOIN formula_approvals fa ON f.id = fa.formula_id
            WHERE f.product_id = ?
            ORDER BY f.version ASC`,
           [product.id],
@@ -176,14 +178,31 @@ statsRoutes.get("/products-progress", async (req: Request, res: Response) => {
         const firstFormula = formulas[0];
         const latestFormula = formulas[formulas.length - 1];
 
+        const approvedFormulas = formulas.filter((f) => {
+          const approvalStatus = (f as any).approval_status;
+          return approvalStatus === "已通过" || approvalStatus === "已定稿";
+        });
+
+        const baselineFormula =
+          approvedFormulas.length > 0
+            ? approvedFormulas[approvedFormulas.length - 1]
+            : firstFormula;
+
         const ingredientReduction =
-          firstFormula && latestFormula
-            ? firstFormula.ingredient_count - latestFormula.ingredient_count
+          baselineFormula && latestFormula
+            ? Math.max(
+                0,
+                baselineFormula.ingredient_count -
+                  latestFormula.ingredient_count,
+              )
             : 0;
 
         const allergenReduction =
-          firstFormula && latestFormula
-            ? firstFormula.allergen_count - latestFormula.allergen_count
+          baselineFormula && latestFormula
+            ? Math.max(
+                0,
+                baselineFormula.allergen_count - latestFormula.allergen_count,
+              )
             : 0;
 
         const latestValidation = latestFormula
@@ -255,6 +274,8 @@ statsRoutes.get("/products-progress", async (req: Request, res: Response) => {
             total_versions: formulas.length,
             first_version_date: firstFormula?.created_at,
             latest_version_date: latestFormula?.created_at,
+            baseline_version: baselineFormula?.version,
+            baseline_ingredient_count: baselineFormula?.ingredient_count,
             ingredient_reduction: ingredientReduction,
             allergen_reduction: allergenReduction,
             latest_validation: latestValidation
@@ -267,12 +288,17 @@ statsRoutes.get("/products-progress", async (req: Request, res: Response) => {
                 }
               : null,
           },
-          versions: formulas.map((f) => ({
+          versions: formulas.map((f, i) => ({
             version: f.version,
             created_at: f.created_at,
             ingredient_count: f.ingredient_count,
             allergen_count: f.allergen_count,
             notes: f.notes,
+            approval_status: (f as any).approval_status || null,
+            is_baseline:
+              approvedFormulas.length > 0
+                ? f.id === baselineFormula?.id
+                : i === 0,
           })),
         };
       }),
@@ -384,8 +410,10 @@ statsRoutes.get("/formula-slimming", async (req: Request, res: Response) => {
                   (SELECT COUNT(*) FROM formula_ingredients fi WHERE fi.formula_id = f.id) as ingredient_count,
                   (SELECT COUNT(*) FROM formula_ingredients fi
                    JOIN ingredients i ON fi.ingredient_id = i.id
-                   WHERE fi.formula_id = f.id AND i.is_high_allergen = 1) as allergen_count
+                   WHERE fi.formula_id = f.id AND i.is_high_allergen = 1) as allergen_count,
+                  fa.status as approval_status
            FROM formulas f
+           LEFT JOIN formula_approvals fa ON f.id = fa.formula_id
            WHERE f.product_id = ?
            ORDER BY f.version ASC`,
           [product.id],
@@ -406,12 +434,27 @@ statsRoutes.get("/formula-slimming", async (req: Request, res: Response) => {
         const first = formulas[0];
         const latest = formulas[formulas.length - 1];
 
-        const ingredientsSlimmed =
-          first.ingredient_count - latest.ingredient_count;
-        const allergensSlimmed = first.allergen_count - latest.allergen_count;
+        const approvedFormulas = formulas.filter((f) => {
+          const approvalStatus = (f as any).approval_status;
+          return approvalStatus === "已通过" || approvalStatus === "已定稿";
+        });
+
+        const baseline =
+          approvedFormulas.length > 0
+            ? approvedFormulas[approvedFormulas.length - 1]
+            : first;
+
+        const ingredientsSlimmed = Math.max(
+          0,
+          baseline.ingredient_count - latest.ingredient_count,
+        );
+        const allergensSlimmed = Math.max(
+          0,
+          baseline.allergen_count - latest.allergen_count,
+        );
         const slimPercentage =
-          first.ingredient_count > 0
-            ? Math.round((ingredientsSlimmed / first.ingredient_count) * 100)
+          baseline.ingredient_count > 0
+            ? Math.round((ingredientsSlimmed / baseline.ingredient_count) * 100)
             : 0;
 
         const versionHistory = formulas.map((f, i) => {
@@ -421,6 +464,9 @@ statsRoutes.get("/formula-slimming", async (req: Request, res: Response) => {
             created_at: f.created_at,
             ingredient_count: f.ingredient_count,
             allergen_count: f.allergen_count,
+            approval_status: (f as any).approval_status || null,
+            is_baseline:
+              approvedFormulas.length > 0 ? f.id === baseline.id : i === 0,
             change_from_previous: prev
               ? {
                   ingredients_changed:
@@ -439,6 +485,9 @@ statsRoutes.get("/formula-slimming", async (req: Request, res: Response) => {
           },
           has_multiple_versions: true,
           slimming: {
+            baseline_version: baseline.version,
+            baseline_ingredient_count: baseline.ingredient_count,
+            baseline_allergen_count: baseline.allergen_count,
             original_ingredient_count: first.ingredient_count,
             latest_ingredient_count: latest.ingredient_count,
             ingredients_slimmed: ingredientsSlimmed,
@@ -452,17 +501,17 @@ statsRoutes.get("/formula-slimming", async (req: Request, res: Response) => {
       }),
     );
 
-    const totalOriginal = slimmingStats.reduce(
-      (sum, s) => sum + (s.slimming?.original_ingredient_count || 0),
+    const totalBaseline = slimmingStats.reduce(
+      (sum, s) => sum + (s.slimming?.baseline_ingredient_count || 0),
       0,
     );
     const totalLatest = slimmingStats.reduce(
       (sum, s) => sum + (s.slimming?.latest_ingredient_count || 0),
       0,
     );
-    const totalSlimmed = totalOriginal - totalLatest;
+    const totalSlimmed = Math.max(0, totalBaseline - totalLatest);
     const avgSlimPercentage =
-      totalOriginal > 0 ? Math.round((totalSlimmed / totalOriginal) * 100) : 0;
+      totalBaseline > 0 ? Math.round((totalSlimmed / totalBaseline) * 100) : 0;
 
     res.json({
       summary: {

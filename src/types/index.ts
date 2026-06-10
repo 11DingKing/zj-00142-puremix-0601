@@ -102,6 +102,51 @@ export interface FormulaDiff {
   }[];
 }
 
+export interface FormulaVersionInfo {
+  version: number;
+  created_at: string;
+  ingredient_count: number;
+  allergen_count: number;
+  notes?: string;
+  approval_status?: string | null;
+  is_baseline: boolean;
+  change_from_previous?: {
+    ingredients_changed: number;
+    allergens_changed: number;
+  } | null;
+}
+
+export interface SlimmingInfo {
+  baseline_version: number;
+  baseline_ingredient_count: number;
+  baseline_allergen_count: number;
+  original_ingredient_count: number;
+  latest_ingredient_count: number;
+  ingredients_slimmed: number;
+  slim_percentage: number;
+  original_allergen_count: number;
+  latest_allergen_count: number;
+  allergens_slimmed: number;
+  version_history: FormulaVersionInfo[];
+}
+
+export interface FormulaIterationInfo {
+  total_versions: number;
+  first_version_date?: string;
+  latest_version_date?: string;
+  baseline_version?: number;
+  baseline_ingredient_count?: number;
+  ingredient_reduction: number;
+  allergen_reduction: number;
+  latest_validation?: {
+    ingredient_count: number;
+    allergen_count: number;
+    allergen_ratio: number;
+    is_passing: boolean;
+    warnings: string[];
+  } | null;
+}
+
 export interface ApprovalRole {
   id: number;
   code: string;

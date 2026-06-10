@@ -49,13 +49,23 @@ stageRoutes.get("/product/:productId", async (req: Request, res: Response) => {
       mappedStages.find((s) => s.status === "未达标") ||
       mappedStages.find((s) => s.status === "未开始");
 
+    const nextStage = mappedStages.find((s) => s.status === "未开始");
+    const advanceCheck = nextStage
+      ? await canAdvanceStage(
+          parseInt(req.params.productId),
+          nextStage.stage_type.order_index,
+        )
+      : { allowed: false };
+
     res.json({
       stages: mappedStages,
       current_stage: currentStage || null,
       can_advance:
+        advanceCheck.allowed &&
         mappedStages.every((s) => s.status !== "未达标") &&
         mappedStages.filter((s) => s.status === "达标").length <
           mappedStages.length,
+      advance_reason: advanceCheck.reason || null,
     });
   } catch (err) {
     res.status(500).json({ error: (err as Error).message });
@@ -145,7 +155,10 @@ stageRoutes.put("/:id", async (req: Request, res: Response) => {
         return;
       }
 
-      const approvalCheck = await canAdvanceStage(currentStage.product_id);
+      const approvalCheck = await canAdvanceStage(
+        currentStage.product_id,
+        currentStage.order_index,
+      );
       if (!approvalCheck.allowed) {
         res.status(400).json({
           error: approvalCheck.reason,
@@ -250,7 +263,10 @@ stageRoutes.post(
         return;
       }
 
-      const approvalCheck = await canAdvanceStage(parseInt(productId));
+      const approvalCheck = await canAdvanceStage(
+        parseInt(productId),
+        nextStage.order_index,
+      );
       if (!approvalCheck.allowed) {
         res.status(400).json({
           error: approvalCheck.reason,
